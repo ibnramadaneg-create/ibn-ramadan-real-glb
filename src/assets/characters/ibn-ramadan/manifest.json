@@ -1,0 +1,8 @@
+{
+  "id": "ibn-ramadan",
+  "name": "IBN RAMADAN AI",
+  "accessibleName": "مساعد ابن رمضان الذكي",
+  "renderer": "three-gltf",
+  "fallback": "error-and-retry",
+  "model": "/characters/ibn-ramadan/character.glb"
+}
