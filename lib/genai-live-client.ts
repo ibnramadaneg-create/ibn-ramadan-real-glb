@@ -136,10 +136,11 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
         },
         callbacks,
       });
-    } catch (e) {
-      console.error('Error connecting to GenAI Live:', e);
+    } catch (e: any) {
       this._status = 'disconnected';
       this.session = undefined;
+      const msg = e?.message || 'تعذر الاتصال بالمساعد الصوتي حالياً.';
+      this.emit('error', new ErrorEvent('error', { message: msg, error: e }));
       return false;
     }
 

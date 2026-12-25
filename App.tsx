@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useState } from 'react';
-import { BrandMobileHeader, BrandSidePanel, ServicesGrid } from './components/brand/BrandPanel';
+import { BrandTopHeader, ServicesDrawerModal } from './components/brand/BrandPanel';
+import type { CharacterStatus } from './components/companion/GlbCharacterStage';
 import ControlTray from './components/console/control-tray/ControlTray';
 import ErrorScreen from './components/demo/ErrorSreen';
 import KeynoteCompanion from './components/demo/keynote-companion/KeynoteCompanion';
@@ -13,12 +14,16 @@ import { LiveAPIProvider } from './contexts/LiveAPIContext';
 const API_KEY = 'server-side';
 
 /**
- * Branded RTL Arabic showcase for "مؤسسة ابن رمضان":
- * - Desktop: Right-side brand identity & 5 service cards | Center/Left 3D AI stage + controls
- * - Mobile / Compact: Top compact logo header -> 3D stage + controls -> services grid
+ * Full-viewport RTL Arabic command studio for "مؤسسة ابن رمضان":
+ * - Centered hexagonal IR logo + Arabic/English title + corner menu button (≡)
+ * - Heroic frameless 3D GLB stage with tap-to-talk + status pill + active-only conversation panel
+ * - Centered glowing mic button flanked symmetrically by real-audio cyan waveforms + stop & utility buttons
+ * - Single footer credit line framed by subtle cyan side lines
  */
 function App() {
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [status, setStatus] = useState<CharacterStatus>('idle');
 
   return (
     <div className="App" dir="rtl">
@@ -27,43 +32,43 @@ function App() {
 
       <LiveAPIProvider apiKey={API_KEY}>
         <ErrorScreen />
-        <BrandMobileHeader />
+        <BrandTopHeader onOpenDrawer={() => setDrawerOpen(true)} />
 
         <div className="showcase-layout">
-          <BrandSidePanel />
-
           <section className="stage-column" aria-label="ابن رمضان AI">
             <div className="streaming-console">
               <main>
                 <div className="main-app-area">
-                  <KeynoteCompanion />
+                  <KeynoteCompanion onStatusChange={setStatus} />
                 </div>
 
                 <div className="stage-controls-stack">
-                  <ControlTray />
-                  <button
-                    type="button"
-                    className="excel-trigger-btn"
-                    onClick={() => setExcelModalOpen(true)}
-                  >
-                    <span className="material-symbols-outlined excel-trigger-icon" aria-hidden="true">
-                      table_chart
-                    </span>
-                    <span>تحويل صورة أو نص إلى إكسيل</span>
-                  </button>
+                  <ControlTray
+                    status={status}
+                    onOpenDrawer={() => setDrawerOpen(true)}
+                  />
                 </div>
               </main>
             </div>
           </section>
-
-          <div className="mobile-services-wrap">
-            <ServicesGrid className="services-grid-mobile" />
-          </div>
         </div>
 
         <footer className="brand-footer">
-          © مؤسسة ابن رمضان — جميع الحقوق محفوظة · تطوير المهندس سعد رمضان
+          <span className="brand-footer-line" aria-hidden="true" />
+          <span className="brand-footer-text">
+            © مؤسسة ابن رمضان — جميع الحقوق محفوظة · تطوير المهندس سعد رمضان
+          </span>
+          <span className="brand-footer-line" aria-hidden="true" />
         </footer>
+
+        <ServicesDrawerModal
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onOpenExcel={() => {
+            setDrawerOpen(false);
+            setExcelModalOpen(true);
+          }}
+        />
 
         <ExcelConverterModal
           open={excelModalOpen}

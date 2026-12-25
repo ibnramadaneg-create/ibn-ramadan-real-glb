@@ -2,6 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
+import { useEffect } from 'react';
 import BrandLogo from './BrandLogo';
 
 export interface BrandService {
@@ -38,9 +39,6 @@ export const BRAND_SERVICES: BrandService[] = [
   },
 ];
 
-/**
- * Reusable 2x2 grid of compact glassmorphic service cards matching the brand palette.
- */
 export function ServicesGrid({ className = '' }: { className?: string }) {
   return (
     <ul className={`services-grid ${className}`} aria-label="خدمات مؤسسة ابن رمضان">
@@ -62,41 +60,125 @@ export function ServicesGrid({ className = '' }: { className?: string }) {
 }
 
 /**
- * Desktop right-side branded identity panel displaying the hexagonal emblem,
- * company title, glowing cyan subtitle, tagline, and 4 compact service cards.
+ * Centered hero header matching the reference layout:
+ * - Hexagonal IR metallic/cyan logo + vertical divider + Arabic & English brand names
+ * - Centered cyan-accented tagline right beneath
+ * - Single circular menu button (≡) in the top corner opening the slide-over drawer
  */
-export function BrandSidePanel() {
+export function BrandTopHeader({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   return (
-    <aside className="brand-side-panel" aria-label="مؤسسة ابن رمضان">
-      <div className="brand-identity">
-        <div className="brand-logo-wrap">
-          <BrandLogo size={84} />
+    <header className="brand-top-header">
+      <div className="brand-top-spacer" aria-hidden="true" />
+
+      <div className="brand-top-center">
+        <div className="brand-top-identity">
+          <BrandLogo size={54} className="brand-top-logo" />
+          <span className="brand-top-divider" aria-hidden="true" />
+          <div className="brand-top-text">
+            <h1 className="brand-top-title">مؤسسة ابن رمضان</h1>
+            <span className="brand-top-en" dir="ltr">
+              IBN RAMADAN AI
+            </span>
+          </div>
         </div>
-        <h1 className="brand-title">مؤسسة ابن رمضان</h1>
-        <p className="brand-subtitle">ابن رمضان AI — مساعدك الرقمي الذكي</p>
-        <p className="brand-tagline">
-          شريكك في النمو الرقمي وبناء حضور احترافي على الإنترنت.
+        <p className="brand-top-subtitle">
+          <span className="brand-top-subtitle-accent">ابن رمضان AI</span>
+          {' — مساعدك الرقمي الذكي'}
         </p>
       </div>
 
-      <div className="brand-divider" aria-hidden="true" />
-
-      <ServicesGrid className="services-grid-desktop" />
-    </aside>
+      <button
+        type="button"
+        className="services-drawer-trigger"
+        onClick={onOpenDrawer}
+        aria-label="القائمة والخدمات والأدوات"
+        title="الخدمات والأدوات"
+      >
+        <span className="material-symbols-outlined" aria-hidden="true">
+          menu
+        </span>
+      </button>
+    </header>
   );
 }
 
 /**
- * Compact top header used on mobile and narrow preview viewports.
+ * Sleek slide-over drawer opened from the top-corner circular menu button,
+ * containing the 5 service cards and the Excel converter tool.
  */
-export function BrandMobileHeader() {
+export function ServicesDrawerModal({
+  open,
+  onClose,
+  onOpenExcel,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onOpenExcel: () => void;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
   return (
-    <header className="brand-mobile-header">
-      <BrandLogo size={42} />
-      <div className="brand-mobile-text">
-        <span className="brand-mobile-title">مؤسسة ابن رمضان</span>
-        <span className="brand-mobile-subtitle">ابن رمضان AI — مساعدك الرقمي الذكي</span>
-      </div>
-    </header>
+    <div
+      className="services-drawer-backdrop"
+      role="presentation"
+      onClick={ev => {
+        if (ev.target === ev.currentTarget) onClose();
+      }}
+    >
+      <aside
+        className="services-drawer-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="services-drawer-title"
+        dir="rtl"
+      >
+        <div className="services-drawer-header">
+          <div className="services-drawer-heading">
+            <BrandLogo size={38} />
+            <div>
+              <h2 id="services-drawer-title" className="services-drawer-title">
+                خدمات مؤسسة ابن رمضان
+              </h2>
+              <p className="services-drawer-subtitle">
+                شريكك في النمو الرقمي وبناء حضور احترافي على الإنترنت.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="services-drawer-close"
+            onClick={onClose}
+            aria-label="إغلاق القائمة"
+            title="إغلاق"
+          >
+            <span className="material-symbols-outlined">close</span>
+          </button>
+        </div>
+
+        <ServicesGrid className="services-grid-drawer" />
+
+        <div className="services-drawer-actions">
+          <button
+            type="button"
+            className="excel-trigger-btn"
+            onClick={onOpenExcel}
+          >
+            <span className="material-symbols-outlined excel-trigger-icon" aria-hidden="true">
+              table_chart
+            </span>
+            <span>تحويل صورة أو نص إلى إكسيل</span>
+          </button>
+        </div>
+      </aside>
+    </div>
   );
 }

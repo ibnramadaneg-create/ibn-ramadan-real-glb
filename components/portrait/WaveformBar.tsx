@@ -5,7 +5,6 @@
 import { useEffect, useRef } from 'react';
 import { audioTelemetry, sampleFrequencies } from '@/lib/audio-state';
 
-const BAR_COUNT = 27;
 const FREQ_BIN_COUNT = 64;
 
 function traceRoundRect(
@@ -34,21 +33,33 @@ function traceRoundRect(
 }
 
 export interface WaveformBarProps {
-  /** Active character accent hex color */
+  /** Active accent hex color */
   color: string;
+  /** Optional symmetric flank mode matching the reference circular mic dock */
+  variant?: 'full' | 'flank-left' | 'flank-right';
+  barCount?: number;
 }
 
 /**
- * Sleek high-DPI equalizer waveform bar sitting cleanly beneath the portrait
- * frame and above the bottom controls. Updates at 60fps with zero React re-renders.
+ * High-DPI equalizer waveform driven STRICTLY by real microphone input levels
+ * and received Gemini Live audio amplitude (no fake audio simulation when idle).
  */
-export default function WaveformBar({ color }: WaveformBarProps) {
+export default function WaveformBar({
+  color,
+  variant = 'full',
+  barCount = variant === 'full' ? 27 : 15,
+}: WaveformBarProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const colorRef = useRef<string>(color);
+  const variantRef = useRef(variant);
 
   useEffect(() => {
-    colorRef.current = color || '#24c1e0';
+    colorRef.current = color || '#00e5ff';
   }, [color]);
+
+  useEffect(() => {
+    variantRef.current = variant;
+  }, [variant]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -58,7 +69,7 @@ export default function WaveformBar({ color }: WaveformBarProps) {
 
     const outFreq = new Uint8Array(FREQ_BIN_COUNT);
     const micFreq = new Uint8Array(FREQ_BIN_COUNT);
-    const barLevels = new Float32Array(BAR_COUNT);
+    const barLevels = new Float32Array(barCount);
 
     let rafId = 0;
     let disposed = false;
@@ -99,7 +110,7 @@ export default function WaveformBar({ color }: WaveformBarProps) {
 
       const isSpeaking =
         audioTelemetry.connected &&
-        (audioTelemetry.outputVolume > 0.025 || now - audioTelemetry.lastOutputSpeechAt < 280);
+        (audioTelemetry.outputVolume > 0.02 || now - audioTelemetry.lastOutputSpeechAt < 260);
       const isThinking =
         audioTelemetry.connecting ||
         (audioTelemetry.connected &&
@@ -110,47 +121,55 @@ export default function WaveformBar({ color }: WaveformBarProps) {
         !isSpeaking &&
         !isThinking &&
         !audioTelemetry.micMuted &&
-        (audioTelemetry.micVolume > 0.03 || now - audioTelemetry.lastMicSpeechAt < 400);
+        audioTelemetry.micActive &&
+        audioTelemetry.micVolume > 0.012;
 
-      const barW = Math.max(2.5 * dpr, (W * 0.48) / BAR_COUNT);
-      const gap = (W - BAR_COUNT * barW) / (BAR_COUNT - 1);
+      const barW = Math.max(2.2 * dpr, (W * 0.44) / barCount);
+      const gap = barCount > 1 ? (W - barCount * barW) / (barCount - 1) : 0;
       const centerY = H / 2;
-      const maxH = H * 0.86;
-      const minH = 3.5 * dpr;
+      const maxH = H * 0.88;
+      const minH = 2.6 * dpr;
 
-      const activeColor = isListening ? '#22d3ee' : colorRef.current || '#24c1e0';
+      const activeColor = isListening ? '#22e8ff' : colorRef.current || '#00e5ff';
+      const v = variantRef.current;
 
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const norm = i / (BAR_COUNT - 1);
-        const dist = Math.abs(norm - 0.5) * 2; // 0 at center, 1 at ends
-        const envelope = Math.max(0.18, Math.pow(1 - dist * dist, 1.15));
+      // Subtle central hairline horizon on flanking bars (mirrors reference)
+      if (v !== 'full') {
+        ctx.fillStyle = 'rgba(0, 212, 255, 0.22)';
+        ctx.fillRect(0, centerY - 0.75 * dpr, W, 1.5 * dpr);
+      }
 
-        let target = 0.06 + 0.04 * Math.sin(elapsed * 2.0 + dist * 3.2);
+      for (let i = 0; i < barCount; i++) {
+        const norm = barCount > 1 ? i / (barCount - 1) : 0.5;
+        // dist = 0 nearest the mic center (or center of full bar), 1 at outer edge
+        const dist =
+          v === 'flank-left'
+            ? 1 - norm
+            : v === 'flank-right'
+              ? norm
+              : Math.abs(norm - 0.5) * 2;
+        const envelope = Math.max(0.14, Math.pow(1 - dist * 0.85, 1.15));
+
+        // Idle state: crisp, honest quiet flat baseline (NO fake wave oscillation)
+        let target = 0.055 * (0.6 + 0.4 * envelope);
 
         if (isSpeaking) {
           const binIdx = Math.min(FREQ_BIN_COUNT - 1, 1 + Math.floor(dist * 24));
           const freqNorm = hasOut ? outFreq[binIdx] / 255 : 0;
-          const volBoost = Math.min(1, audioTelemetry.outputVolume * 3.0);
-          target = Math.min(
-            1,
-            (0.12 + freqNorm * 0.92 + volBoost * 0.35 * (0.7 + 0.3 * Math.sin(elapsed * 14 + i * 0.8))) *
-              envelope
-          );
+          const volBoost = Math.min(1, audioTelemetry.outputVolume * 3.2);
+          target = Math.min(1, (freqNorm * 0.94 + volBoost * 0.34) * envelope + 0.05);
         } else if (isListening) {
-          const binIdx = Math.min(FREQ_BIN_COUNT - 1, 2 + Math.floor(dist * 20));
+          const binIdx = Math.min(FREQ_BIN_COUNT - 1, 2 + Math.floor(dist * 22));
           const freqNorm = hasMic ? micFreq[binIdx] / 255 : 0;
-          const micBoost = Math.min(1, audioTelemetry.micVolume * 3.2);
-          target = Math.min(
-            1,
-            (0.1 + freqNorm * 0.65 + micBoost * 0.45) * envelope
-          );
+          const micBoost = Math.min(1, audioTelemetry.micVolume * 3.4);
+          target = Math.min(1, (freqNorm * 0.78 + micBoost * 0.48) * envelope + 0.05);
         } else if (isThinking) {
-          const sweep = (Math.sin(elapsed * 3.6) * 0.5 + 0.5) * (BAR_COUNT - 1);
-          const bump = Math.exp(-Math.pow((i - sweep) * 0.36, 2));
-          target = 0.08 + bump * 0.42;
+          const sweep = (Math.sin(elapsed * 3.2) * 0.5 + 0.5);
+          const bump = Math.exp(-Math.pow((dist - sweep) * 3.1, 2));
+          target = 0.07 + bump * 0.24 * envelope;
         }
 
-        const speed = target > barLevels[i] ? 22 : 9.5;
+        const speed = target > barLevels[i] ? 22 : 10.5;
         barLevels[i] = barLevels[i] + (target - barLevels[i]) * (1 - Math.exp(-speed * dt));
 
         const h = Math.max(minH, barLevels[i] * maxH);
@@ -160,10 +179,10 @@ export default function WaveformBar({ color }: WaveformBarProps) {
 
         ctx.globalAlpha =
           isSpeaking || isListening
-            ? 0.4 + 0.6 * Math.min(1, barLevels[i] * 1.4)
+            ? 0.42 + 0.58 * Math.min(1, barLevels[i] * 1.45)
             : isThinking
-              ? 0.32 + 0.55 * barLevels[i]
-              : 0.24 + 0.14 * envelope;
+              ? 0.3 + 0.48 * barLevels[i]
+              : 0.32 + 0.28 * envelope;
 
         ctx.fillStyle = activeColor;
         ctx.beginPath();
@@ -183,10 +202,10 @@ export default function WaveformBar({ color }: WaveformBarProps) {
       ro?.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, []);
+  }, [barCount]);
 
   return (
-    <div className="waveform-bar-wrap" aria-hidden="true">
+    <div className={`waveform-bar-wrap is-${variant}`} aria-hidden="true">
       <canvas ref={canvasRef} className="waveform-bar-canvas" />
     </div>
   );

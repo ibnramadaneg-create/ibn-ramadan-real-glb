@@ -182,6 +182,28 @@ export function useLiveApi({
       client.disconnect();
       setConnecting(true);
       audioTelemetry.connecting = true;
+
+      try {
+        const healthRes = await fetch('/api/health');
+        if (healthRes.ok) {
+          const health = await healthRes.json();
+          if (health && health.hasKey === false) {
+            setConnecting(false);
+            audioTelemetry.connecting = false;
+            setCharacterActivity('error', 3000);
+            client.emit(
+              'error',
+              new ErrorEvent('error', {
+                message: 'GEMINI_API_KEY is not configured on the server.',
+              })
+            );
+            return;
+          }
+        }
+      } catch {
+        // Proceed to normal Live WebSocket connection if health check cannot be reached
+      }
+
       const ok = await client.connect(effectiveConfig);
       if (!ok) {
         setConnecting(false);

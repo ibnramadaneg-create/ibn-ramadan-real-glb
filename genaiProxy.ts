@@ -390,8 +390,9 @@ export class GoogleGenAI {
               if (!resolved) {
                 resolved = true;
                 reject(err);
+              } else {
+                params?.callbacks?.onerror?.(err as any);
               }
-              params?.callbacks?.onerror?.(err as any);
             } else if (msg.type === "close") {
               params?.callbacks?.onclose?.({
                 code: msg.code || 1000,

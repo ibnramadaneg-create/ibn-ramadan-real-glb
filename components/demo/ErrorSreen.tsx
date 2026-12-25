@@ -17,7 +17,6 @@ export default function ErrorScreen() {
 
   useEffect(() => {
     function onError(error: ErrorEvent) {
-      console.error(error);
       setError(error);
     }
 
@@ -30,6 +29,8 @@ export default function ErrorScreen() {
 
   const quotaErrorMessage =
     'تم الوصول إلى الحد اليومي المجاني للاتصال بالصوت في الوقت الحالي. حاول مرة أخرى غداً.';
+  const missingKeyMessage =
+    'مفتاح Gemini API غير مُعدّ على الخادم. يرجى إضافة GEMINI_API_KEY في لوحة Settings > Secrets.';
 
   let errorMessage = 'حدث خطأ ما. يرجى المحاولة مرة أخرى.';
   let rawMessage: string | null = error?.message || null;
@@ -38,6 +39,12 @@ export default function ErrorScreen() {
     errorMessage = quotaErrorMessage;
     rawMessage = null;
     tryAgainOption = false;
+  } else if (
+    error?.message?.includes('GEMINI_API_KEY') ||
+    error?.message?.includes('API key is not configured')
+  ) {
+    errorMessage = missingKeyMessage;
+    rawMessage = null;
   }
 
   if (!error) {
