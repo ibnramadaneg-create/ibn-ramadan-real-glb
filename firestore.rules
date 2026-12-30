@@ -1,0 +1,243 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidAddressForm(val) {
+      return val is string && val in ['auto', 'masculine', 'feminine', 'neutral'];
+    }
+
+    function isValidOptionalHttpsUrl(url) {
+      return url is string && url.size() <= 1024 && (url == '' || url.matches('^https://.*'));
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'addressForm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'addressForm', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && (data.email == '' || (request.auth.token.email is string && data.email == request.auth.token.email))
+        && isValidOptionalHttpsUrl(data.photoURL)
+        && isValidAddressForm(data.addressForm)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId, conversationId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'preview', 'isProject',
+          'projectTag', 'addressForm', 'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'preview', 'isProject',
+          'projectTag', 'addressForm', 'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == conversationId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.preview is string && data.preview.size() <= 240
+        && data.isProject is bool
+        && data.projectTag is string && data.projectTag.size() <= 60
+        && isValidAddressForm(data.addressForm)
+        && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversationMessage(data, userId, conversationId, messageId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'conversationId', 'role',
+          'text', 'interrupted', 'order', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'conversationId', 'role',
+          'text', 'interrupted', 'order', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == messageId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.conversationId)
+        && data.conversationId == conversationId
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 8000
+        && data.interrupted is bool
+        && data.order is number && data.order >= 0 && data.order <= 1000000
+        && data.createdAt is timestamp;
+    }
+
+    // --- /users/{userId} (Strict PII isolation: owner only, no list) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: refresh profile info from Google sign-in
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+          // Action: update preferred Egyptian Arabic address form
+          || incoming().diff(existing()).affectedKeys().hasOnly(['addressForm', 'updatedAt'])
+          // Action: combined profile + preference sync
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'addressForm', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- /users/{userId}/conversations/{conversationId} ---
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isValidConversation(incoming(), userId, conversationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isValidConversation(incoming(), userId, conversationId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: rename conversation
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            // Action: save or remove from Saved Projects
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isProject', 'projectTag', 'updatedAt'])
+            // Action: update detected/preferred address form
+            || incoming().diff(existing()).affectedKeys().hasOnly(['addressForm', 'updatedAt'])
+            // Action: record new message summary atomically with message create
+            || incoming().diff(existing()).affectedKeys().hasOnly(['preview', 'messageCount', 'updatedAt'])
+            // Action: auto-title + record message summary on first user turn
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'preview', 'messageCount', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && existing().ownerId == request.auth.uid;
+
+        // --- /users/{userId}/conversations/{conversationId}/messages/{messageId} ---
+        match /messages/{messageId} {
+          allow get: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && existing().ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isValidConversationMessage(incoming(), userId, conversationId, messageId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId))
+            && getAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+
+          allow update: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isValidConversationMessage(incoming(), userId, conversationId, messageId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().conversationId == existing().conversationId
+            && incoming().role == existing().role
+            && incoming().order == existing().order
+            && incoming().createdAt == existing().createdAt
+            && (
+              // Action: append streamed transcript chunk or mark assistant turn interrupted
+              (existing().role == 'assistant' && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'interrupted']))
+              || (existing().role == 'assistant' && incoming().diff(existing()).affectedKeys().hasOnly(['interrupted']))
+            );
+
+          allow delete: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // --- /users/{userId}/devices/{deviceId} (Owner read-only; mutations strictly via server Admin SDK) ---
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create, update, delete: if false;
+      }
+
+      // --- /users/{userId}/auditLogs/{logId} (Owner read-only; immutable audit entries written by server Admin SDK) ---
+      match /auditLogs/{logId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+    }
+  }
+}

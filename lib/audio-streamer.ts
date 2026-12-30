@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
-*/
+ */
 /**
  * Copyright 2024 Google LLC
  *
@@ -21,7 +21,9 @@
 import {
   createWorketFromSrc,
   registeredWorklets,
+  revokeWorkletSrc,
 } from './audioworklet-registry';
+import { isAudioContextInactive, resumeAudioContext } from './utils';
 
 export class AudioStreamer {
   private sampleRate: number = 24000;
@@ -34,13 +36,14 @@ export class AudioStreamer {
   private checkInterval: number | null = null;
   private nextBufferTimer: number | null = null;
   private scheduledTime: number = 0;
-  private initialBufferTime: number = 0.1; //0.1 // 100ms initial buffer
-  // Web Audio API nodes. source => gain => destination
+  private initialBufferTime: number = 0.1; // 100ms initial buffer
+  // Web Audio API nodes. source => gain => analyser => destination
   public gainNode: GainNode;
   public analyser: AnalyserNode;
-  public source: AudioBufferSourceNode;
+  private zeroGain: GainNode;
   private endOfQueueAudioSource: AudioBufferSourceNode | null = null;
   private activeSources: Set<AudioBufferSourceNode> = new Set();
+  private outputMuted: boolean = false;
 
   public onComplete = () => {};
 
@@ -49,10 +52,23 @@ export class AudioStreamer {
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 128;
     this.analyser.smoothingTimeConstant = 0.68;
-    this.source = this.context.createBufferSource();
+    this.zeroGain = this.context.createGain();
+    this.zeroGain.gain.value = 0;
     this.gainNode.connect(this.analyser);
     this.analyser.connect(this.context.destination);
+    this.zeroGain.connect(this.context.destination);
     this.addPCM16 = this.addPCM16.bind(this);
+  }
+
+  /** Silences or restores playback gain without interrupting the WebSocket or mic pipeline. */
+  setOutputMuted(muted: boolean) {
+    this.outputMuted = muted;
+    if (this.context.state === 'closed') return;
+    try {
+      const now = this.context.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setValueAtTime(muted ? 0 : 1, now);
+    } catch {}
   }
 
   async addWorklet<T extends (d: any) => void>(
@@ -60,13 +76,14 @@ export class AudioStreamer {
     workletSrc: string,
     handler: T
   ): Promise<this> {
+    if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+      return this;
+    }
+
     let workletsRecord = registeredWorklets.get(this.context);
     if (workletsRecord && workletsRecord[workletName]) {
-      // the worklet already exists on this context
-      // add the new handler to it
       workletsRecord[workletName].handlers.push(handler);
       return Promise.resolve(this);
-      //throw new Error(`Worklet ${workletName} already exists on context`);
     }
 
     if (!workletsRecord) {
@@ -74,65 +91,71 @@ export class AudioStreamer {
       workletsRecord = registeredWorklets.get(this.context)!;
     }
 
-    // create new record to fill in as becomes available
     workletsRecord[workletName] = { handlers: [handler] };
 
     const src = createWorketFromSrc(workletName, workletSrc);
-    await this.context.audioWorklet.addModule(src);
-    const worklet = new AudioWorkletNode(this.context, workletName);
+    try {
+      await this.context.audioWorklet.addModule(src);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/already registered/i.test(msg)) {
+        delete workletsRecord[workletName];
+        throw err;
+      }
+    } finally {
+      revokeWorkletSrc(src);
+    }
 
-    //add the node into the map
-    workletsRecord[workletName].node = worklet;
+    const worklet = new AudioWorkletNode(this.context, workletName, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+    });
+    const record = workletsRecord[workletName];
+    worklet.port.onmessage = (ev: MessageEvent) => {
+      record.handlers.forEach(h => {
+        h.call(worklet.port, ev);
+      });
+    };
+    // Connect once through a silent sink so WebKit keeps the meter worklet active
+    // without duplicating audio output.
+    this.gainNode.connect(worklet);
+    worklet.connect(this.zeroGain);
+    record.node = worklet;
 
     return this;
   }
 
-  /**
-   * Converts a Uint8Array of PCM16 audio data into a Float32Array.
-   * PCM16 is a common raw audio format, but the Web Audio API generally
-   * expects audio data as Float32Arrays with samples normalized between -1.0 and 1.0.
-   * This function handles that conversion.
-   * @param chunk The Uint8Array containing PCM16 audio data.
-   * @returns A Float32Array representing the converted audio data.
-   */
   private _processPCM16Chunk(chunk: Uint8Array): Float32Array {
-    const float32Array = new Float32Array(chunk.length / 2);
-    const dataView = new DataView(chunk.buffer);
+    const sampleCount = Math.floor(chunk.byteLength / 2);
+    const float32Array = new Float32Array(sampleCount);
+    const dataView = new DataView(chunk.buffer, chunk.byteOffset, sampleCount * 2);
 
-    for (let i = 0; i < chunk.length / 2; i++) {
-      try {
-        const int16 = dataView.getInt16(i * 2, true);
-        float32Array[i] = int16 / 32768;
-      } catch (e) {
-        console.error(e);
-      }
+    for (let i = 0; i < sampleCount; i++) {
+      const int16 = dataView.getInt16(i * 2, true);
+      float32Array[i] = int16 / 32768;
     }
     return float32Array;
   }
 
   addPCM16(chunk: Uint8Array) {
-    // Reset the stream complete flag when a new chunk is added.
+    if (this.context.state === 'closed' || chunk.byteLength < 2) return;
     this.isStreamComplete = false;
-    if (this.context.state === 'suspended') {
-      void this.context.resume().catch(() => {});
+    if (isAudioContextInactive(this.context)) {
+      void resumeAudioContext(this.context).catch(() => {});
     }
-    // Process the chunk into a Float32Array
+
     let processingBuffer = this._processPCM16Chunk(chunk);
-    // Add the processed buffer to the queue if it's larger than the buffer size.
-    // This is to ensure that the buffer is not too large.
     while (processingBuffer.length >= this.bufferSize) {
       const buffer = processingBuffer.slice(0, this.bufferSize);
       this.audioQueue.push(buffer);
       processingBuffer = processingBuffer.slice(this.bufferSize);
     }
-    // Add the remaining buffer to the queue if it's not empty.
     if (processingBuffer.length > 0) {
       this.audioQueue.push(processingBuffer);
     }
-    // Start playing if not already playing.
     if (!this.isPlaying) {
       this.isPlaying = true;
-      // Initialize scheduledTime only when we start playing
       this.scheduledTime = this.context.currentTime + this.initialBufferTime;
       this.scheduleNextBuffer();
     }
@@ -149,6 +172,7 @@ export class AudioStreamer {
   }
 
   private scheduleNextBuffer() {
+    if (this.context.state === 'closed') return;
     const SCHEDULE_AHEAD_TIME = 0.2;
 
     while (
@@ -167,6 +191,9 @@ export class AudioStreamer {
         this.endOfQueueAudioSource = source;
         source.onended = () => {
           this.activeSources.delete(source);
+          try {
+            source.disconnect();
+          } catch {}
           if (
             !this.audioQueue.length &&
             this.endOfQueueAudioSource === source
@@ -178,29 +205,15 @@ export class AudioStreamer {
       } else {
         source.onended = () => {
           this.activeSources.delete(source);
+          try {
+            source.disconnect();
+          } catch {}
         };
       }
 
       source.buffer = audioBuffer;
       source.connect(this.gainNode);
 
-      const worklets = registeredWorklets.get(this.context);
-
-      if (worklets) {
-        Object.entries(worklets).forEach(([workletName, graph]) => {
-          const { node, handlers } = graph;
-          if (node) {
-            source.connect(node);
-            node.port.onmessage = function (ev: MessageEvent) {
-              handlers.forEach(handler => {
-                handler.call(node.port, ev);
-              });
-            };
-            node.connect(this.context.destination);
-          }
-        });
-      }
-      // Ensure we never schedule in the past
       const startTime = Math.max(this.scheduledTime, this.context.currentTime);
       source.start(startTime);
       this.scheduledTime = startTime + audioBuffer.duration;
@@ -213,14 +226,12 @@ export class AudioStreamer {
           clearInterval(this.checkInterval);
           this.checkInterval = null;
         }
-      } else {
-        if (!this.checkInterval) {
-          this.checkInterval = window.setInterval(() => {
-            if (this.audioQueue.length > 0) {
-              this.scheduleNextBuffer();
-            }
-          }, 100) as unknown as number;
-        }
+      } else if (!this.checkInterval) {
+        this.checkInterval = window.setInterval(() => {
+          if (this.audioQueue.length > 0) {
+            this.scheduleNextBuffer();
+          }
+        }, 100) as unknown as number;
       }
     } else {
       if (this.nextBufferTimer) {
@@ -240,6 +251,12 @@ export class AudioStreamer {
     this.isPlaying = false;
     this.isStreamComplete = true;
     this.audioQueue = [];
+
+    if (this.context.state === 'closed') {
+      this.activeSources.clear();
+      return;
+    }
+
     this.scheduledTime = this.context.currentTime;
 
     if (this.endOfQueueAudioSource) {
@@ -268,8 +285,18 @@ export class AudioStreamer {
     } catch {}
 
     const freshGain = this.context.createGain();
-    freshGain.gain.setValueAtTime(1, now);
+    freshGain.gain.setValueAtTime(this.outputMuted ? 0 : 1, now);
     freshGain.connect(this.analyser);
+    const worklets = registeredWorklets.get(this.context);
+    if (worklets) {
+      Object.values(worklets).forEach(graph => {
+        if (graph.node) {
+          try {
+            freshGain.connect(graph.node);
+          } catch {}
+        }
+      });
+    }
     this.gainNode = freshGain;
 
     const dyingSources = Array.from(this.activeSources);
@@ -291,12 +318,13 @@ export class AudioStreamer {
   }
 
   async resume() {
-    if (this.context.state === 'suspended') {
-      await this.context.resume();
+    if (this.context.state === 'closed') return;
+    if (isAudioContextInactive(this.context)) {
+      await resumeAudioContext(this.context);
     }
     this.isStreamComplete = false;
     this.scheduledTime = this.context.currentTime + this.initialBufferTime;
-    this.gainNode.gain.setValueAtTime(1, this.context.currentTime);
+    this.gainNode.gain.setValueAtTime(this.outputMuted ? 0 : 1, this.context.currentTime);
   }
 
   complete() {
@@ -304,17 +332,3 @@ export class AudioStreamer {
     this.onComplete();
   }
 }
-
-// // Usage example:
-// const audioStreamer = new AudioStreamer();
-//
-// // In your streaming code:
-// function handleChunk(chunk: Uint8Array) {
-//   audioStreamer.handleChunk(chunk);
-// }
-//
-// // To start playing (call this in response to a user interaction)
-// await audioStreamer.resume();
-//
-// // To stop playing
-// // audioStreamer.stop();

@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
-*/
+ */
 /**
  * Copyright 2024 Google LLC
  *
@@ -28,35 +28,34 @@ const VolMeterWorket = `
       super()
       this.volume = 0
       this.updateIntervalInMS = 25
-      this.nextUpdateFrame = this.updateIntervalInMS
+      this.nextUpdateFrame = Math.max(1, this.intervalInFrames)
       this.port.onmessage = event => {
-        if (event.data.updateIntervalInMS) {
+        if (event.data && event.data.updateIntervalInMS) {
           this.updateIntervalInMS = event.data.updateIntervalInMS
         }
       }
     }
 
     get intervalInFrames() {
-      return (this.updateIntervalInMS / 1000) * sampleRate
+      return Math.max(1, (this.updateIntervalInMS / 1000) * sampleRate)
     }
 
     process(inputs) {
-      const input = inputs[0]
+      const input = inputs && inputs[0]
+      const samples = input && input[0]
 
-      if (input.length > 0) {
-        const samples = input[0]
+      if (samples && samples.length > 0) {
         let sum = 0
-        let rms = 0
 
         for (let i = 0; i < samples.length; ++i) {
           sum += samples[i] * samples[i]
         }
 
-        rms = Math.sqrt(sum / samples.length)
+        const rms = Math.sqrt(sum / samples.length)
         this.volume = Math.max(rms, this.volume * 0.7)
 
         this.nextUpdateFrame -= samples.length
-        if (this.nextUpdateFrame < 0) {
+        if (this.nextUpdateFrame <= 0) {
           this.nextUpdateFrame += this.intervalInFrames
           this.port.postMessage({volume: this.volume})
         }

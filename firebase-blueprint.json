@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile and assistant preferences for an authenticated Google user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified user email address (PII restricted strictly to owner).",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional HTTPS Google avatar URL or empty string.",
+          "maxLength": 1024
+        },
+        "addressForm": {
+          "type": "string",
+          "description": "Explicit user preference for Egyptian Arabic grammatical address.",
+          "enum": ["auto", "masculine", "feminine", "neutral"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "addressForm", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Metadata for a private user conversation or saved project thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Conversation document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this conversation.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short Arabic conversation title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preview": {
+          "type": "string",
+          "description": "Short snippet of the latest message for sidebar list rendering.",
+          "maxLength": 240
+        },
+        "isProject": {
+          "type": "boolean",
+          "description": "True when saved/pinned in the user's Saved Projects section."
+        },
+        "projectTag": {
+          "type": "string",
+          "description": "Optional short label for a saved project.",
+          "maxLength": 60
+        },
+        "addressForm": {
+          "type": "string",
+          "description": "Preferred or explicit Egyptian Arabic address form for this conversation.",
+          "enum": ["auto", "masculine", "feminine", "neutral"]
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Number of persisted messages in this conversation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "preview",
+        "isProject",
+        "projectTag",
+        "addressForm",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Single user or assistant turn stored inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Message document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the conversation owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Speaker role.",
+          "enum": ["user", "assistant"]
+        },
+        "text": {
+          "type": "string",
+          "description": "Transcript text (max 8000 characters, no secrets).",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "interrupted": {
+          "type": "boolean",
+          "description": "True if playback was interrupted halfway through this assistant turn."
+        },
+        "order": {
+          "type": "number",
+          "description": "Monotonic message sequence number within the conversation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "conversationId", "role", "text", "interrupted", "order", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and address preferences strictly isolated to the owner."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private conversation threads owned by a single authenticated user."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Messages belonging to a specific private conversation owned by the user."
+    }
+  }
+}

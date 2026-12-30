@@ -1,0 +1,52 @@
+name: Release Windows Desktop Agent
+
+on:
+  push:
+    tags:
+      - "agent-v*"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build and package Windows NSIS/MSI installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional Windows Code Signing OV Certificate (set when purchased)
+          # WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        with:
+          tagName: agent-v__VERSION__
+          releaseName: "IBN RAMADAN Desktop Agent v__VERSION__"
+          releaseBody: "نسخة Windows 10/11 المستقلة القابلة للتثبيت بدون صلاحيات Administrator."
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc

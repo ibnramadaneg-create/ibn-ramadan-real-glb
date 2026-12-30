@@ -65,9 +65,12 @@ function getStatus(): CharacterStatus {
   if (audioTelemetry.connecting) return 'connecting';
   if (!audioTelemetry.connected) return 'idle';
   if (audioTelemetry.outputVolume > 0.025 ||
-      (audioTelemetry.lastOutputSpeechAt > 0 && now - audioTelemetry.lastOutputSpeechAt < 300)) return 'speaking';
+      (audioTelemetry.lastOutputSpeechAt > 0 && now - audioTelemetry.lastOutputSpeechAt < 320)) return 'speaking';
+  if (audioTelemetry.interrupted) return audioTelemetry.micMuted ? 'muted' : 'listening';
   if (audioTelemetry.thinking || now < audioTelemetry.thinkingUntil) return 'thinking';
-  return audioTelemetry.micMuted || !audioTelemetry.micActive ? 'muted' : 'listening';
+  if (audioTelemetry.micMuted) return 'muted';
+  if (audioTelemetry.micStarting || !audioTelemetry.micActive) return 'connecting';
+  return 'listening';
 }
 
 function disposeScene(root: THREE.Object3D) {

@@ -2,8 +2,12 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { useConversations } from '@/contexts/ConversationContext';
+import type { AddressForm } from '@/lib/conversation-state';
 import BrandLogo from './BrandLogo';
+import OwnerVoiceEnrollmentSection from '@/components/voice/OwnerVoiceEnrollmentSection';
+import MyDevicesPanel from '@/components/devices/MyDevicesPanel';
 
 export interface BrandService {
   icon: string;
@@ -63,12 +67,32 @@ export function ServicesGrid({ className = '' }: { className?: string }) {
  * Centered hero header matching the reference layout:
  * - Hexagonal IR metallic/cyan logo + vertical divider + Arabic & English brand names
  * - Centered cyan-accented tagline right beneath
- * - Single circular menu button (≡) in the top corner opening the slide-over drawer
+ * - Single circular menu button (≡) in the top corner opening the Services & Session drawer
  */
-export function BrandTopHeader({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+export function BrandTopHeader({
+  onOpenDrawer,
+  onToggleVoiceStudio,
+  voiceStudioOpen = false,
+}: {
+  onOpenDrawer: () => void;
+  onToggleVoiceStudio?: () => void;
+  voiceStudioOpen?: boolean;
+}) {
   return (
     <header className="brand-top-header">
-      <div className="brand-top-spacer" aria-hidden="true" />
+      <button
+        type="button"
+        className={`header-voices-btn${voiceStudioOpen ? ' is-active' : ''}`}
+        onClick={onToggleVoiceStudio}
+        aria-expanded={voiceStudioOpen}
+        aria-label="الأصوات — فتح أو إغلاق استوديو الأصوات"
+        title="استوديو الأصوات"
+      >
+        <span className="material-symbols-outlined" aria-hidden="true">
+          graphic_eq
+        </span>
+        <span className="header-voices-label">الأصوات</span>
+      </button>
 
       <div className="brand-top-center">
         <div className="brand-top-identity">
@@ -91,8 +115,8 @@ export function BrandTopHeader({ onOpenDrawer }: { onOpenDrawer: () => void }) {
         type="button"
         className="services-drawer-trigger"
         onClick={onOpenDrawer}
-        aria-label="القائمة والخدمات والأدوات"
-        title="الخدمات والأدوات"
+        aria-label="القائمة والخدمات والجلسة الحالية"
+        title="الخدمات والجلسة الحالية"
       >
         <span className="material-symbols-outlined" aria-hidden="true">
           menu
@@ -102,19 +126,42 @@ export function BrandTopHeader({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   );
 }
 
+const ADDRESS_OPTIONS: { value: AddressForm; label: string }[] = [
+  { value: 'auto', label: 'تلقائي (حسب الصوت والسياق)' },
+  { value: 'masculine', label: 'مذكر' },
+  { value: 'feminine', label: 'مؤنث' },
+  { value: 'neutral', label: 'محايد' },
+];
+
+type DrawerTab = 'services' | 'session' | 'devices' | 'owner';
+
 /**
- * Sleek slide-over drawer opened from the top-corner circular menu button,
- * containing the 5 service cards and the Excel converter tool.
+ * Slide-out Services & Session Drawer opened from the top-corner menu button (≡).
+ * - "الخدمات" (default): All 5 agency services + Excel converter tool.
+ * - "الجلسة الحالية": Tab-scoped guest session status, message count, New Conversation,
+ *   End Session, address preference, and temporary privacy notice (no login, no cloud save).
  */
 export function ServicesDrawerModal({
   open,
   onClose,
   onOpenExcel,
+  onOpenVoiceStudio,
+  onNewConversation,
+  onEndSession,
+  connected,
 }: {
   open: boolean;
   onClose: () => void;
   onOpenExcel: () => void;
+  onOpenVoiceStudio?: () => void;
+  onNewConversation: () => void;
+  onEndSession: () => void;
+  connected: boolean;
 }) {
+  const { messages, restoredFromHistory, activeAddressForm, setConversationAddressForm } =
+    useConversations();
+  const [tab, setTab] = useState<DrawerTab>('services');
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (ev: KeyboardEvent) => {
@@ -125,6 +172,14 @@ export function ServicesDrawerModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const sessionStateText = connected
+    ? 'جلسة صوتية نشطة الآن'
+    : restoredFromHistory && messages.length > 0
+      ? 'جلسة مستعادة مؤقتاً'
+      : messages.length > 0
+        ? 'جلسة مفتوحة في هذا التبويب'
+        : 'جاهز لبدء محادثة جديدة';
 
   return (
     <div
@@ -143,13 +198,19 @@ export function ServicesDrawerModal({
       >
         <div className="services-drawer-header">
           <div className="services-drawer-heading">
-            <BrandLogo size={38} />
+            <BrandLogo size={36} />
             <div>
               <h2 id="services-drawer-title" className="services-drawer-title">
-                خدمات مؤسسة ابن رمضان
+                ابن رمضان AI
               </h2>
               <p className="services-drawer-subtitle">
-                شريكك في النمو الرقمي وبناء حضور احترافي على الإنترنت.
+                {tab === 'services'
+                  ? 'خدمات مؤسسة ابن رمضان'
+                  : tab === 'session'
+                    ? 'إدارة الجلسة الحالية'
+                    : tab === 'devices'
+                      ? 'إدارة أجهزة Windows المرتبطة'
+                      : 'إعدادات بصمة صوت المالك'}
               </p>
             </div>
           </div>
@@ -164,20 +225,154 @@ export function ServicesDrawerModal({
           </button>
         </div>
 
-        <ServicesGrid className="services-grid-drawer" />
-
-        <div className="services-drawer-actions">
+        <div className="sidebar-tabs" role="tablist" aria-label="أقسام القائمة">
           <button
             type="button"
-            className="excel-trigger-btn"
-            onClick={onOpenExcel}
+            role="tab"
+            aria-selected={tab === 'services'}
+            className={`sidebar-tab${tab === 'services' ? ' is-active' : ''}`}
+            onClick={() => setTab('services')}
           >
-            <span className="material-symbols-outlined excel-trigger-icon" aria-hidden="true">
-              table_chart
+            <span className="material-symbols-outlined" aria-hidden="true">
+              apps
             </span>
-            <span>تحويل صورة أو نص إلى إكسيل</span>
+            <span>الخدمات</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'session'}
+            className={`sidebar-tab${tab === 'session' ? ' is-active' : ''}`}
+            onClick={() => setTab('session')}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              forum
+            </span>
+            <span>الجلسة</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'devices'}
+            className={`sidebar-tab${tab === 'devices' ? ' is-active' : ''}`}
+            onClick={() => setTab('devices')}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              desktop_windows
+            </span>
+            <span>أجهزتي</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'owner'}
+            className={`sidebar-tab${tab === 'owner' ? ' is-active' : ''}`}
+            onClick={() => setTab('owner')}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              fingerprint
+            </span>
+            <span>البصمة</span>
           </button>
         </div>
+
+        {tab === 'services' ? (
+          <div className="sidebar-services-pane">
+            {onOpenVoiceStudio && (
+              <button
+                type="button"
+                className="sidebar-voice-shortcut-btn"
+                onClick={onOpenVoiceStudio}
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  graphic_eq
+                </span>
+                <span>الأصوات — فتح استوديو الأصوات</span>
+              </button>
+            )}
+            <ServicesGrid className="services-grid-drawer" />
+            <div className="services-drawer-actions">
+              <button
+                type="button"
+                className="excel-trigger-btn"
+                onClick={onOpenExcel}
+              >
+                <span className="material-symbols-outlined excel-trigger-icon" aria-hidden="true">
+                  table_chart
+                </span>
+                <span>تحويل صورة أو نص إلى إكسيل</span>
+              </button>
+            </div>
+          </div>
+        ) : tab === 'session' ? (
+          <div className="sidebar-history-pane">
+            <div className="sidebar-session-card">
+              <div className="sidebar-session-status">
+                <span
+                  className={`sidebar-session-dot${connected ? ' is-live' : messages.length > 0 ? ' is-active' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{sessionStateText}</span>
+              </div>
+              <p className="sidebar-session-stat">
+                عدد الرسائل في هذه الجلسة: <strong>{messages.length}</strong>
+              </p>
+              <div className="sidebar-privacy-note">
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  shield
+                </span>
+                <span>
+                  محادثاتك مؤقتة داخل علامة التبويب الحالية فقط ولا يتم حفظها سحابياً بشكل دائم.
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="sidebar-new-btn"
+              onClick={onNewConversation}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                add_comment
+              </span>
+              <span>محادثة جديدة</span>
+            </button>
+
+            <button
+              type="button"
+              className="sidebar-end-btn"
+              onClick={onEndSession}
+              disabled={!connected && messages.length === 0}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                call_end
+              </span>
+              <span>إنهاء الجلسة</span>
+            </button>
+
+            <div className="sidebar-prefs-section">
+              <label htmlFor="address-pref-select" className="sidebar-pref-label">
+                أسلوب المخاطبة
+              </label>
+              <select
+                id="address-pref-select"
+                className="sidebar-address-select"
+                value={activeAddressForm}
+                onChange={ev => setConversationAddressForm(ev.target.value as AddressForm)}
+              >
+                {ADDRESS_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : tab === 'devices' ? (
+          <MyDevicesPanel />
+        ) : (
+          <OwnerVoiceEnrollmentSection />
+        )}
       </aside>
     </div>
   );

@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
-*/
+ */
 /**
  * Copyright 2024 Google LLC
  *
@@ -27,10 +27,10 @@ export type WorkletGraph = {
   handlers: Array<(this: MessagePort, ev: MessageEvent) => any>;
 };
 
-export const registeredWorklets: Map<
+export const registeredWorklets: WeakMap<
   AudioContext,
   Record<string, WorkletGraph>
-> = new Map();
+> = new WeakMap();
 
 export const createWorketFromSrc = (
   workletName: string,
@@ -44,4 +44,12 @@ export const createWorketFromSrc = (
   );
 
   return URL.createObjectURL(script);
+};
+
+export const revokeWorkletSrc = (url: string) => {
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Ignore revoke errors
+  }
 };

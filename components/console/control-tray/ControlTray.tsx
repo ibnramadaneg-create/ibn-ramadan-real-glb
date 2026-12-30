@@ -4,10 +4,12 @@
  */
 import cn from 'classnames';
 import { memo, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { AudioRecorder } from '../../../lib/audio-recorder';
 import { useLiveAPIContext } from '../../../contexts/LiveAPIContext';
+import { useConversations } from '../../../contexts/ConversationContext';
+import { useVoiceStudio } from '../../../contexts/VoiceStudioContext';
 import { useUI } from '@/lib/state';
 import { audioTelemetry } from '@/lib/audio-state';
+import { ConversationState } from '@/lib/conversation-state';
 import WaveformBar from '../../portrait/WaveformBar';
 import type { CharacterStatus } from '../../companion/GlbCharacterStage';
 
@@ -18,13 +20,23 @@ export type ControlTrayProps = {
 };
 
 function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayProps) {
-  const [audioRecorder] = useState(() => new AudioRecorder());
-  const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const micButtonRef = useRef<HTMLButtonElement>(null);
 
   const { showAgentEdit, showUserConfig } = useUI();
-  const { client, connected, connecting, connect, disconnect } = useLiveAPIContext();
+  const { markLastAssistantInterrupted, clearSession } = useConversations();
+  const { studioOpen, toggleStudio, cancelAssistantSpeech, stopPreview } = useVoiceStudio();
+  const {
+    connected,
+    connecting,
+    muted,
+    conversationState,
+    connect,
+    endSession,
+    interruptResponse,
+    toggleMute,
+    resetVoiceEstimate,
+  } = useLiveAPIContext();
 
   // Track real fullscreen state
   useEffect(() => {
@@ -33,105 +45,67 @@ function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayPro
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Reset mute whenever a new connection closes
+  // Drive live mic ring glow purely from real captured microphone telemetry
   useEffect(() => {
-    if (!connected) setMuted(false);
-  }, [connected]);
-
-  // Sync mute state into shared audio telemetry
-  useEffect(() => {
-    audioTelemetry.micMuted = muted;
-    if (muted) {
-      audioTelemetry.micVolume = 0;
-      audioTelemetry.micAnalyser = null;
+    let rafId = 0;
+    const updateRing = () => {
       if (micButtonRef.current) {
-        micButtonRef.current.style.setProperty('--volume', '0px');
-      }
-    }
-  }, [muted]);
-
-  // Stop the current agent if the user is editing the agent or user config
-  useEffect(() => {
-    if (showAgentEdit || showUserConfig) {
-      if (connected) disconnect();
-    }
-  }, [showUserConfig, showAgentEdit, connected, disconnect]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const onData = (base64: string) => {
-      client.sendRealtimeInput([
-        {
-          mimeType: 'audio/pcm;rate=16000',
-          data: base64,
-        },
-      ]);
-    };
-    const onVolume = (volume: number) => {
-      audioTelemetry.micVolume = volume;
-      if (audioRecorder.analyser) {
-        audioTelemetry.micAnalyser = audioRecorder.analyser;
-      }
-      const now = performance.now();
-      if (volume > 0.035) {
-        audioTelemetry.lastMicSpeechAt = now;
-        audioTelemetry.thinking = false;
-      } else if (
-        now - audioTelemetry.lastMicSpeechAt > 550 &&
-        now - audioTelemetry.lastMicSpeechAt < 2200 &&
-        now - audioTelemetry.lastOutputSpeechAt > 900
-      ) {
-        audioTelemetry.thinkingUntil = Math.max(audioTelemetry.thinkingUntil, now + 2600);
-      }
-      if (micButtonRef.current) {
-        const px = Math.min(18, Math.max(0, volume * 110));
+        const vol =
+          connected && !muted && audioTelemetry.micActive ? audioTelemetry.micVolume : 0;
+        const px = Math.min(18, Math.max(0, vol * 110));
         micButtonRef.current.style.setProperty('--volume', `${px.toFixed(1)}px`);
       }
-    };
-    if (connected && !muted && audioRecorder) {
-      audioRecorder
-        .on('data', onData)
-        .on('volume', onVolume)
-        .start()
-        .then(() => {
-          if (cancelled) return;
-          audioTelemetry.micActive = true;
-          if (audioRecorder.analyser) {
-            audioTelemetry.micAnalyser = audioRecorder.analyser;
-          }
-        })
-        .catch(err => {
-          audioTelemetry.micActive = false;
-          console.error('Error starting audio recorder:', err);
-        });
-    } else {
-      audioRecorder.stop();
-      audioTelemetry.micActive = false;
-      audioTelemetry.micVolume = 0;
-      audioTelemetry.micAnalyser = null;
-      if (micButtonRef.current) {
-        micButtonRef.current.style.setProperty('--volume', '0px');
+      if (connected && !muted) {
+        rafId = requestAnimationFrame(updateRing);
       }
-    }
-    return () => {
-      cancelled = true;
-      audioTelemetry.micActive = false;
-      audioRecorder.off('data', onData);
-      audioRecorder.off('volume', onVolume);
     };
-  }, [connected, client, muted, audioRecorder]);
+    updateRing();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [connected, muted]);
 
-  // Center circular microphone button: connects if idle, toggles mute if connected
+  // Stop active voice session if user opens edit modals
+  useEffect(() => {
+    if (showAgentEdit || showUserConfig) {
+      if (connected) endSession();
+    }
+  }, [showUserConfig, showAgentEdit, connected, endSession]);
+
+  /**
+   * Center circular microphone button:
+   * - IDLE / ERROR -> starts/resumes Live session directly from tap gesture.
+   * - SPEAKING / THINKING -> interrupts playback immediately without ending the session.
+   * - LISTENING / INTERRUPTED -> toggles mic mute cleanly.
+   */
   const handleMicClick = useCallback(() => {
     if (connecting) return;
     if (!connected) {
       void connect();
-    } else {
-      setMuted(prev => !prev);
+      return;
     }
-  }, [connecting, connected, connect]);
+    if (
+      conversationState === ConversationState.SPEAKING ||
+      conversationState === ConversationState.THINKING
+    ) {
+      cancelAssistantSpeech();
+      interruptResponse();
+      markLastAssistantInterrupted();
+      return;
+    }
+    toggleMute();
+  }, [
+    connecting,
+    connected,
+    conversationState,
+    connect,
+    cancelAssistantSpeech,
+    interruptResponse,
+    markLastAssistantInterrupted,
+    toggleMute,
+  ]);
 
-  // Fullscreen toggle with graceful fallback to Services/Tools drawer (e.g. iOS Safari / sandboxed iframe)
+  // Fullscreen toggle with graceful fallback to Services/Tools sidebar (e.g. iOS Safari)
   const handleUtilityClick = useCallback(() => {
     if (typeof document !== 'undefined' && document.fullscreenEnabled) {
       if (document.fullscreenElement) {
@@ -145,14 +119,14 @@ function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayPro
   }, [onOpenDrawer]);
 
   const waveColor =
-    status === 'speaking'
-      ? '#00f0ff'
-      : status === 'listening'
-        ? '#22e8ff'
-        : status === 'error'
-          ? '#f87171'
-          : status === 'success'
-            ? '#34d399'
+    conversationState === ConversationState.INTERRUPTED
+      ? '#fbbf24'
+      : status === 'speaking'
+        ? '#00f0ff'
+        : status === 'listening'
+          ? '#22e8ff'
+          : status === 'error'
+            ? '#f87171'
             : status === 'muted'
               ? '#64748b'
               : '#00d8ff';
@@ -160,14 +134,24 @@ function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayPro
   const canFullscreen =
     typeof document !== 'undefined' && Boolean(document.fullscreenEnabled);
 
+  const micLabel = connecting
+    ? 'جاري الاتصال...'
+    : !connected
+      ? 'ابدأ المحادثة الصوتية'
+      : conversationState === ConversationState.SPEAKING
+        ? 'مقاطعة للتحدث'
+        : muted
+          ? 'تشغيل الميكروفون'
+          : 'كتم الميكروفون';
+
   return (
     <section className="control-tray ref-control-dock" dir="ltr" aria-label="أزرار التحكم">
       <button
         type="button"
         className="dock-side-btn"
         onClick={handleUtilityClick}
-        title={canFullscreen ? (isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة') : 'الخدمات والأدوات'}
-        aria-label={canFullscreen ? (isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة') : 'الخدمات والأدوات'}
+        title={canFullscreen ? (isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة') : 'القائمة والمحادثات'}
+        aria-label={canFullscreen ? (isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة') : 'القائمة والمحادثات'}
       >
         <span className="material-symbols-outlined">
           {canFullscreen ? (isFullscreen ? 'fullscreen_exit' : 'fullscreen') : 'apps'}
@@ -183,30 +167,21 @@ function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayPro
           connected,
           connecting,
           muted: connected && muted,
+          speaking: conversationState === ConversationState.SPEAKING,
         })}
         onClick={handleMicClick}
         disabled={connecting}
-        title={
-          connecting
-            ? 'جاري الاتصال...'
-            : !connected
-              ? 'ابدأ المحادثة الصوتية'
-              : muted
-                ? 'تشغيل الميكروفون'
-                : 'كتم الميكروفون'
-        }
-        aria-label={
-          connecting
-            ? 'جاري الاتصال...'
-            : !connected
-              ? 'ابدأ المحادثة الصوتية'
-              : muted
-                ? 'تشغيل الميكروفون'
-                : 'كتم الميكروفون'
-        }
+        title={micLabel}
+        aria-label={micLabel}
       >
         <span className="material-symbols-outlined filled">
-          {connecting ? 'hourglass_top' : connected && muted ? 'mic_off' : 'mic'}
+          {connecting
+            ? 'hourglass_top'
+            : conversationState === ConversationState.SPEAKING
+              ? 'front_hand'
+              : connected && muted
+                ? 'mic_off'
+                : 'mic'}
         </span>
       </button>
 
@@ -216,13 +191,30 @@ function ControlTray({ children, status = 'idle', onOpenDrawer }: ControlTrayPro
         type="button"
         className={cn('dock-side-btn dock-stop-btn', { active: connected })}
         onClick={() => {
-          if (connected) disconnect();
+          if (connected) {
+            cancelAssistantSpeech();
+            stopPreview();
+            endSession();
+            clearSession();
+            resetVoiceEstimate();
+          }
         }}
         disabled={!connected}
-        title="إيقاف المحادثة"
-        aria-label="إيقاف المحادثة"
+        title="إنهاء الجلسة"
+        aria-label="إنهاء الجلسة"
       >
         <span className="material-symbols-outlined filled">stop</span>
+      </button>
+
+      <button
+        type="button"
+        className={cn('dock-side-btn dock-voice-studio-btn', { active: studioOpen })}
+        onClick={toggleStudio}
+        aria-expanded={studioOpen}
+        aria-label="إعدادات الصوت — استوديو الأصوات"
+        title="استوديو الأصوات"
+      >
+        <span className="material-symbols-outlined">graphic_eq</span>
       </button>
 
       {children}

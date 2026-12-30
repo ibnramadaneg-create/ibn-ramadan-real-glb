@@ -19,7 +19,9 @@ export interface AudioTelemetry {
   outputAnalyser: AnalyserNode | null;
   /** Whether the user microphone is currently muted */
   micMuted: boolean;
-  /** True only after microphone capture has started successfully */
+  /** True only while microphone stream is initializing / awaiting first real audio frame */
+  micStarting: boolean;
+  /** True only after microphone capture has started AND real audio frames are verified */
   micActive: boolean;
   /** Whether the WebSocket Live API session is currently connected */
   connected: boolean;
@@ -27,6 +29,8 @@ export interface AudioTelemetry {
   connecting: boolean;
   /** Whether the assistant is currently processing/thinking before replying */
   thinking: boolean;
+  /** Whether the assistant was interrupted and is waiting for the user to speak */
+  interrupted: boolean;
   /** Timestamp (performance.now()) of last detected user speech */
   lastMicSpeechAt: number;
   /** Timestamp (performance.now()) of last detected assistant audio output */
@@ -41,10 +45,12 @@ export const audioTelemetry: AudioTelemetry = {
   micAnalyser: null,
   outputAnalyser: null,
   micMuted: false,
+  micStarting: false,
   micActive: false,
   connected: false,
   connecting: false,
   thinking: false,
+  interrupted: false,
   lastMicSpeechAt: 0,
   lastOutputSpeechAt: 0,
   thinkingUntil: 0,
@@ -76,9 +82,12 @@ export function sampleFrequencies(
  */
 export function resetAudioTelemetry() {
   audioTelemetry.micVolume = 0;
+  audioTelemetry.micStarting = false;
   audioTelemetry.micActive = false;
   audioTelemetry.outputVolume = 0;
   audioTelemetry.connecting = false;
   audioTelemetry.thinking = false;
+  audioTelemetry.interrupted = false;
   audioTelemetry.thinkingUntil = 0;
+  audioTelemetry.micAnalyser = null;
 }

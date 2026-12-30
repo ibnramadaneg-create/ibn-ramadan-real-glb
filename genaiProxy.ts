@@ -326,7 +326,26 @@ export class GoogleGenAI {
         const ws = new WebSocket(getLiveWsUrl());
         let resolved = false;
         let readyForMessages = false;
+        let closedByCaller = false;
         const queuedMessages: any[] = [];
+
+        const clearConnectTimer = () => {
+          if (connectTimer !== null) {
+            window.clearTimeout(connectTimer);
+            connectTimer = null;
+          }
+        };
+
+        let connectTimer: number | null = window.setTimeout(() => {
+          connectTimer = null;
+          if (resolved || closedByCaller) return;
+          resolved = true;
+          closedByCaller = true;
+          try {
+            ws.close();
+          } catch {}
+          reject(new Error("Connection timeout while connecting to Live API"));
+        }, 15000);
 
         const sendCmd = (payload: any) => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -337,43 +356,75 @@ export class GoogleGenAI {
         const session: any = {
           setupComplete: {},
           sendRealtimeInput: (inputParams: any) => {
-            sendCmd({ type: "sendRealtimeInput", params: inputParams });
+            if (!closedByCaller) {
+              sendCmd({ type: "sendRealtimeInput", params: inputParams });
+            }
           },
           sendClientContent: (contentParams: any) => {
-            sendCmd({ type: "sendClientContent", params: contentParams });
+            if (!closedByCaller) {
+              sendCmd({ type: "sendClientContent", params: contentParams });
+            }
           },
           sendToolResponse: (toolParams: any) => {
-            sendCmd({ type: "sendToolResponse", params: toolParams });
+            if (!closedByCaller) {
+              sendCmd({ type: "sendToolResponse", params: toolParams });
+            }
           },
           close: () => {
+            if (closedByCaller) return;
+            closedByCaller = true;
+            clearConnectTimer();
+            if (!resolved) {
+              resolved = true;
+              reject(new Error("CLIENT_ABORTED"));
+            }
             sendCmd({ type: "close" });
-            ws.close();
+            try {
+              ws.close(1000, "client_close");
+            } catch {}
           },
           conn: {
-            close: () => ws.close(),
+            close: () => {
+              closedByCaller = true;
+              clearConnectTimer();
+              try {
+                ws.close(1000, "client_close");
+              } catch {}
+            },
           },
         };
 
         ws.onopen = () => {
+          if (closedByCaller) {
+            try {
+              ws.close(1000, "client_close");
+            } catch {}
+            return;
+          }
           sendCmd({
             type: "connect_live",
             model: params?.model,
             config: params?.config,
+            idToken: params?.idToken,
             apiVersion: this.apiVersion,
+            skipOwnerGreeting: params?.skipOwnerGreeting === true,
           });
         };
 
         ws.onmessage = (event) => {
+          if (closedByCaller) return;
           try {
             const msg = JSON.parse(String(event.data));
             if (msg.type === "connected") {
+              clearConnectTimer();
               session.setupComplete = msg.setupComplete || {};
               resolved = true;
               resolve(session);
               queueMicrotask(() => {
+                if (closedByCaller) return;
                 params?.callbacks?.onopen?.();
                 readyForMessages = true;
-                while (queuedMessages.length > 0) {
+                while (queuedMessages.length > 0 && !closedByCaller) {
                   const m = queuedMessages.shift();
                   params?.callbacks?.onmessage?.(LiveServerMessage.fromRaw(m));
                 }
@@ -384,16 +435,23 @@ export class GoogleGenAI {
               } else {
                 params?.callbacks?.onmessage?.(LiveServerMessage.fromRaw(msg.data));
               }
+            } else if (msg.type === "owner_status") {
+              params?.callbacks?.onOwnerStatus?.({ verified: msg.verified === true });
             } else if (msg.type === "error") {
-              const err = new Error(msg.message || "Live WebSocket error");
+              clearConnectTimer();
+              const message = msg.message || "Live WebSocket error";
+              const err = new Error(message);
               (err as any).error = err;
               if (!resolved) {
                 resolved = true;
                 reject(err);
               } else {
-                params?.callbacks?.onerror?.(err as any);
+                params?.callbacks?.onerror?.(
+                  new ErrorEvent("error", { message, error: err })
+                );
               }
             } else if (msg.type === "close") {
+              clearConnectTimer();
               params?.callbacks?.onclose?.({
                 code: msg.code || 1000,
                 reason: msg.reason || "",
@@ -405,17 +463,29 @@ export class GoogleGenAI {
         };
 
         ws.onerror = (err) => {
+          clearConnectTimer();
+          if (closedByCaller) return;
+          const message =
+            (err as ErrorEvent)?.message || "WebSocket connection error";
           if (!resolved) {
             resolved = true;
-            reject(err);
+            reject(new Error(message));
+          } else {
+            params?.callbacks?.onerror?.(
+              err instanceof ErrorEvent
+                ? err
+                : new ErrorEvent("error", { message, error: err })
+            );
           }
-          params?.callbacks?.onerror?.(err as any);
         };
 
         ws.onclose = (ev) => {
+          clearConnectTimer();
+          if (closedByCaller) return;
           if (!resolved) {
             resolved = true;
             reject(new Error(`WebSocket closed before connect (${ev.code})`));
+            return;
           }
           params?.callbacks?.onclose?.(ev);
         };

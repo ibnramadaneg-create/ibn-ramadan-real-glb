@@ -66,6 +66,7 @@ export interface LiveClientEventTypes {
   // Emitted when the current turn is complete
   turncomplete: () => void;
   transcript: (entry: { role: 'user' | 'assistant'; text: string }) => void;
+  ownerstatus: (status: { verified: boolean }) => void;
 }
 
 export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
@@ -75,6 +76,7 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
   protected client: GoogleGenAI | null = null;
   protected session?: Session;
 
+  private sessionSeq = 0;
   private _status: 'connected' | 'disconnected' | 'connecting' = 'disconnected';
   public get status() {
     return this._status;
@@ -104,7 +106,11 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
     }
   }
 
-  public async connect(config: LiveConnectConfig): Promise<boolean> {
+  public async connect(
+    config: LiveConnectConfig,
+    idToken?: string,
+    options?: { skipOwnerGreeting?: boolean }
+  ): Promise<boolean> {
     if (this._status === 'connected' || this._status === 'connecting') {
       return false;
     }
@@ -120,23 +126,46 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
       return false;
     }
 
+    const seq = ++this.sessionSeq;
     this._status = 'connecting';
+    const isStale = () => seq !== this.sessionSeq;
     const callbacks: LiveCallbacks = {
-      onopen: this.onOpen.bind(this),
-      onmessage: this.onMessage.bind(this),
-      onerror: this.onError.bind(this),
-      onclose: this.onClose.bind(this),
+      onopen: () => {
+        if (!isStale()) this.onOpen();
+      },
+      onmessage: (msg: LiveServerMessage) => {
+        if (!isStale()) this.onMessage(msg);
+      },
+      onerror: (e: ErrorEvent | Error) => {
+        if (!isStale()) this.onError(e);
+      },
+      onclose: (e: CloseEvent) => {
+        if (!isStale()) this.onClose(e);
+      },
+      onOwnerStatus: (status: { verified: boolean }) => {
+        if (!isStale()) this.emit('ownerstatus', { verified: status?.verified === true });
+      },
     };
 
     try {
-      this.session = await client.live.connect({
+      const session = await client.live.connect({
         model: this.model,
         config: {
           ...config,
         },
+        idToken,
+        skipOwnerGreeting: options?.skipOwnerGreeting === true,
         callbacks,
       });
+      if (isStale()) {
+        session?.close?.();
+        return false;
+      }
+      this.session = session;
     } catch (e: any) {
+      if (isStale() || e?.message === 'CLIENT_ABORTED') {
+        return false;
+      }
       this._status = 'disconnected';
       this.session = undefined;
       const msg = e?.message || 'تعذر الاتصال بالمساعد الصوتي حالياً.';
@@ -149,9 +178,13 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
   }
 
   public disconnect() {
-    this.session?.close();
+    this.sessionSeq += 1;
+    const prev = this.session;
     this.session = undefined;
     this._status = 'disconnected';
+    try {
+      prev?.close();
+    } catch {}
 
     this.log('client.close', `Disconnected`);
     return true;
@@ -159,7 +192,6 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
 
   public send(parts: Part | Part[], turnComplete: boolean = true) {
     if (this._status !== 'connected' || !this.session) {
-      this.emit('error', new ErrorEvent('Client is not connected'));
       return;
     }
     this.session.sendClientContent({ turns: parts, turnComplete });
@@ -168,7 +200,6 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
 
   public sendRealtimeInput(chunks: Array<{ mimeType: string; data: string }>) {
     if (this._status !== 'connected' || !this.session) {
-      this.emit('error', new ErrorEvent('Client is not connected'));
       return;
     }
     chunks.forEach(chunk => {
@@ -230,12 +261,12 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
       const outputText = serverContent.outputTranscription?.text;
       if (typeof inputText === 'string' && inputText) this.emit('transcript', { role: 'user', text: inputText });
       if (typeof outputText === 'string' && outputText) this.emit('transcript', { role: 'assistant', text: outputText });
-      if ('interrupted' in serverContent) {
+      if (Boolean(serverContent.interrupted)) {
         this.log('receive.serverContent', 'interrupted');
         this.emit('interrupted');
         return;
       }
-      if ('turnComplete' in serverContent) {
+      if (Boolean(serverContent.turnComplete)) {
         this.log('server.send', 'turnComplete');
         this.emit('turncomplete');
       }
@@ -271,13 +302,20 @@ export class GenAILiveClient extends EventEmitter<LiveClientEventTypes> {
     }
   }
 
-  protected onError(e: ErrorEvent) {
+  protected onError(e: ErrorEvent | Error) {
     this._status = 'disconnected';
     console.error('error:', e);
 
-    const message = `Could not connect to GenAI Live: ${e.message}`;
-    this.log(`server.${e.type}`, message);
-    this.emit('error', e);
+    const errEvent =
+      e instanceof ErrorEvent
+        ? e
+        : new ErrorEvent('error', {
+            message: e?.message || 'حدث خطأ في الاتصال الصوتي.',
+            error: e,
+          });
+    const message = `Could not connect to GenAI Live: ${errEvent.message}`;
+    this.log(`server.${errEvent.type}`, message);
+    this.emit('error', errEvent);
   }
 
   protected onOpen() {
